@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "enaho-mcp"
+version = "0.1.0"
+description = "Servidor MCP para consultar la API de indicadores ENAHO (PEU-CD INEI, Grupo 3)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.3,<3",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+enaho-mcp = "enaho_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/enaho_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
