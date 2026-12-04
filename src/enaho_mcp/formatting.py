@@ -1,12 +1,18 @@
 """Convierte las respuestas de la API en salidas compactas para el LLM."""
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
 from .client import EnahoAPIError
 
 UNIDADES = {"porcentaje": "%", "soles": "S/", "conteo": "unidades"}
+
+
+def dump(obj: Any) -> str:
+    """JSON compacto (sin sangría ni espacios): ~25-30 % menos tokens que indent=2."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def _num(x: Any, nd: int = 2) -> float | None:
@@ -77,8 +83,8 @@ def error_hint(err: EnahoAPIError) -> str:
     """Mensaje accionable para que el LLM corrija la consulta."""
     p = err.payload
     if err.code == "unknown_indicator":
-        return (f"{err.message}. Llama a explorar_catalogo para ver los identificadores "
-                "válidos (por ejemplo: pobreza_total, agua_red_publica, analfabetismo).")
+        return (f"{err.message}. Usa buscar_indicadores con palabras clave para encontrar "
+                "el identificador correcto.")
     if err.code == "invalid_level":
         return f"{err.message}. Niveles válidos: {', '.join(p.get('valid_levels', []))}."
     if err.code == "level_not_allowed":

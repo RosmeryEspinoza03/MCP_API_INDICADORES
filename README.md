@@ -16,15 +16,45 @@ El servidor **no calcula nada**: cada cifra sale de la API, igual que en el port
 
 | Herramienta | Endpoint | Uso |
 |---|---|---|
-| `explorar_catalogo` | `/indicators`, `/levels`, `/years` | Indicadores, niveles permitidos, años disponibles |
+| `listar_temas` | `/indicators`, `/levels`, `/years` | Temas con su número de indicadores, años y niveles (no lista indicadores) |
+| `buscar_indicadores` | `/indicators` (en caché) | Búsqueda por texto: devuelve solo las N mejores coincidencias `id\|titulo\|tema\|niveles` |
+| `detalle_indicador` | `/indicators` (en caché) | Ficha de un indicador: definición, población, niveles, cruce, desglose, fuente |
 | `estimar_indicador` | `/estimates` | Un indicador por año y nivel geográfico |
 | `cruzar_por_pobreza` | `/crosstabs` | Indicador según condición de pobreza (y ámbito) |
 | `serie_temporal` | `/series` | Mismo indicador para varios años |
 | `distribucion_categorias` | `/distribution` | Distribución por categorías (p. ej. fuentes de agua) |
 
+### Catálogo por capas (ahorro de tokens)
+
+El LLM nunca recibe el catálogo completo. Sigue tres pasos: `listar_temas` → `buscar_indicadores`
+→ `detalle_indicador`, y luego hace el cálculo. Así, el costo en tokens no crece con el número
+de indicadores:
+
+| Indicadores | Antes (`explorar_catalogo`) | Ahora (temas + búsqueda + ficha) |
+|---|---|---|
+| 14 | ≈ 2 900 tokens | ≈ 140 tokens |
+| 2 000 | ≈ 387 000 tokens (no entra en el contexto) | ≈ 140 tokens |
+
+Detalles (`src/enaho_mcp/catalog.py`):
+
+- La búsqueda se resuelve en el servidor y tolera tildes, mayúsculas, plurales, sinónimos
+  (`paro` → desempleo, `luz` → eléctrico…) y errores de tipeo. Solo usa la biblioteca estándar:
+  con 2 000 indicadores responde en milisegundos.
+- El índice se reconstruye solo cuando la API devuelve un catálogo distinto.
+- El tema se toma del campo `theme`/`category`/`module` si la API lo envía; si no, se infiere
+  por palabras clave (`REGLAS_TEMA`). Al crecer el catálogo, conviene que INEI-Backend agregue
+  ese campo, y idealmente `GET /indicators?q=&theme=&limit=&offset=`.
+- Las descripciones de las herramientas **no enumeran los identificadores**: se envían al modelo
+  en cada turno y crecerían con el catálogo.
+- Si el LLM usa un ID inexistente, el servidor lo rechaza antes de llamar a la API y sugiere los
+  más parecidos (`¿Quisiste decir: pobreza_total, pobreza_extrema?`).
+- Todas las salidas son JSON compacto o texto, sin sangría y sin duplicarse en
+  `structuredContent`; eso ahorra entre 25 % y 50 % adicional en cada resultado.
+
 Además:
 
-- **Recurso** `enaho://catalogo`: catálogo completo en JSON.
+- **Recurso** `enaho://catalogo`: fichas de todos los indicadores (para el cliente o el
+  usuario; el LLM debe usar `buscar_indicadores`).
 - **Prompt** `ficha_indicador`: guía al LLM para elaborar una ficha (definición, evolución, brechas, precisión).
 - **Instrucciones del servidor**: no inventar cifras, informar el IC al 95 %, advertir las
   estimaciones referenciales (CV > 15 %), no afirmar diferencias si los IC se superponen y citar
@@ -100,6 +130,7 @@ Para inspeccionarlo visualmente: `npx @modelcontextprotocol/inspector .venv\Scri
 ```
 src/enaho_mcp/
 ├── server.py      # herramientas, recurso, prompt e instrucciones (MCPServer, SDK mcp 2.x)
+├── catalog.py     # índice del catálogo: temas, búsqueda, sugerencias y fichas compactas
 ├── client.py      # cliente HTTP: caché, timeouts, reintentos, errores tipados
 ├── formatting.py  # salida compacta y mensajes de error accionables
 └── config.py      # variables de entorno
@@ -109,5 +140,6 @@ tests/             # casos válidos e inválidos de la Tabla 4 del informe
 ## Notas
 
 - Niveles de inferencia: `nacional`, `area`, `region_natural`, `departamento`. No hay provincia ni distrito.
-- El catálogo de la API tiene 14 indicadores (incluye `total_hogares`); el servidor los lee en vivo.
+- El servidor lee el catálogo en vivo desde `/indicators`. Al 04/12/2026, el endpoint devolvía
+  13 indicadores: `total_hogares` no aparecía, aunque antes se documentaba como el 14.º.
 - En Render (plan gratuito) la primera consulta tras un período inactivo puede tardar cerca de un minuto.

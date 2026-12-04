@@ -35,15 +35,76 @@ async def ok(server, name, args):
 async def test_lista_herramientas(server):
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-    assert names == {"explorar_catalogo", "estimar_indicador", "cruzar_por_pobreza",
-                     "serie_temporal", "distribucion_categorias"}
+    assert names == {"listar_temas", "buscar_indicadores", "detalle_indicador",
+                     "estimar_indicador", "cruzar_por_pobreza", "serie_temporal",
+                     "distribucion_categorias"}
 
 
-async def test_catalogo(server):
-    out = await ok(server, "explorar_catalogo", {})
-    ids = {i["id"] for i in out["indicadores"]}
-    assert {"pobreza_total", "agua_red_publica"} <= ids
-    assert [a["anio"] for a in out["anios"]] == [2021, 2022, 2023, 2024, 2025]
+async def test_descripciones_no_enumeran_indicadores(server):
+    async with Client(server) as c:
+        tools = (await c.list_tools()).tools
+    texto = json.dumps([t.model_dump(exclude_none=True) for t in tools], ensure_ascii=False)
+    assert "agua_red_publica" not in texto and "tasa_desempleo" not in texto
+
+
+# --- Catálogo por capas ----------------------------------------------------------
+
+async def test_listar_temas(server):
+    is_error, text = await call(server, "listar_temas", {})
+    assert not is_error
+    assert text.startswith("4 indicadores")
+    assert "Pobreza y gasto|3" in text and "Vivienda y servicios|1" in text
+    assert "2021, 2022, 2023, 2024, 2025" in text
+    assert "agua_red_publica" not in text  # no lista indicadores
+
+
+@pytest.mark.parametrize("texto,primero", [
+    ("agua potable", "agua_red_publica"),
+    ("probreza extrema", "pobreza_extrema"),   # error de tipeo
+    ("consumo per cápita", "gasto_pc"),         # sinónimo y tilde
+    ("POBRES", "pobreza_"),                     # mayúsculas y sinónimo
+])
+async def test_buscar_indicadores(server, texto, primero):
+    is_error, text = await call(server, "buscar_indicadores", {"texto": texto, "limite": 3})
+    assert not is_error, text
+    lineas = text.splitlines()
+    assert lineas[1].split("|")[0].startswith(primero)
+
+
+async def test_buscar_filtros_y_paginacion(server):
+    _, text = await call(server, "buscar_indicadores", {"solo_cruzables": True})
+    assert text.splitlines()[1].startswith("agua_red_publica|") and "1 de 1" in text
+    _, text = await call(server, "buscar_indicadores", {"tema": "pobreza", "limite": 1})
+    assert "1 de 3" in text and "desde=1" in text
+    _, text = await call(server, "buscar_indicadores", {"nivel": "departamento"})
+    assert "pobreza_extrema" not in text
+
+
+async def test_buscar_sin_resultados(server):
+    _, text = await call(server, "buscar_indicadores", {"texto": "criptomonedas"})
+    assert "Sin resultados" in text and "Pobreza y gasto" in text
+
+
+async def test_detalle_indicador(server):
+    out = await ok(server, "detalle_indicador", {"indicador": "pobreza_extrema"})
+    assert out["niveles_permitidos"] == ["nacional", "area", "region_natural"]
+    assert out["tema"] == "Pobreza y gasto" and out["cruce_por_pobreza"] is False
+    out = await ok(server, "detalle_indicador", {"indicador": "agua_red_publica"})
+    assert out["niveles_permitidos"] == "todos"
+
+
+async def test_salidas_compactas(server):
+    _, text = await call(server, "estimar_indicador", {"indicador": "pobreza_total"})
+    assert "\n" not in text and "\": " not in text
+
+
+async def test_id_inexistente_sugiere_sin_llamar_a_estimates(server, api_counter):
+    seen = []
+    inner = api_counter.inner
+    api_counter.inner = lambda r: (seen.append(r.url.path), inner(r))[1]
+    is_error, text = await call(server, "estimar_indicador", {"indicador": "pobreza"})
+    assert is_error and "pobreza_total" in text and "buscar_indicadores" in text
+    assert "/estimates" not in seen
 
 
 # --- Casos válidos (HTTP 200) -------------------------------------------------
@@ -87,7 +148,7 @@ async def test_distribucion_no_pobres_con_advertencia(server):
 # --- Casos inválidos: el error debe orientar al LLM -----------------------------
 
 @pytest.mark.parametrize("name,args,esperado", [
-    ("estimar_indicador", {"indicador": "xyz"}, "explorar_catalogo"),
+    ("estimar_indicador", {"indicador": "xyz"}, "buscar_indicadores"),
     ("estimar_indicador", {"indicador": "pobreza_total", "anio": 1990}, "2021, 2022, 2023, 2024, 2025"),
     ("estimar_indicador", {"indicador": "pobreza_extrema", "nivel": "departamento"},
      "nacional, area, region_natural"),
