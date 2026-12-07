@@ -3,7 +3,13 @@ MCP para la API desarrollada con indicadores de la ENAHO
 
 Servidor **MCP** (Model Context Protocol) que permite a un LLM (Claude Desktop u otro cliente
 compatible) consultar la API del servicio estadístico de indicadores de la ENAHO desarrollado
-por el Grupo 3 del PEU-CD (INEI): [INEI-Backend](https://github.com/JeanPBv/INEI-Backend).
+por el Grupo 3 del PEU-CD (INEI):
+
+- API (backend): [INEI-Backend-main](https://github.com/RosmeryEspinoza03/INEI-Backend-main)
+- Portal (frontend): [INEI-Frontend-main](https://github.com/RosmeryEspinoza03/INEI-Frontend-main)
+
+Esos repositorios reemplazan a los de `JeanPBv/INEI-Backend` y `JeanPBv/INEI-Frontend`, con el mismo
+código. El MCP no depende del repositorio, sino de la API desplegada (`ENAHO_API_URL`).
 
 ```
 Usuario → LLM → enaho-mcp → API ENAHO (FastAPI) → motor R (survey) → bases .rds
@@ -140,6 +146,14 @@ tests/             # casos válidos e inválidos de la Tabla 4 del informe
 ## Notas
 
 - Niveles de inferencia: `nacional`, `area`, `region_natural`, `departamento`. No hay provincia ni distrito.
-- El servidor lee el catálogo en vivo desde `/indicators`. Al 04/12/2026, el endpoint devolvía
-  13 indicadores: `total_hogares` no aparecía, aunque antes se documentaba como el 14.º.
+- El servidor lee el catálogo en vivo desde `/indicators`, así que muestra lo que tenga la API
+  desplegada. Al 07/12/2026, la API de Render devolvía **13 indicadores**, mientras que el
+  `catalog/indicators.yaml` del repositorio tiene **14** (incluye `total_hogares`). La versión
+  desplegada no corresponde al código actual del repositorio.
+- El repositorio del backend ya no versiona las bases `.rds` y su `Dockerfile` las copia dentro de
+  la imagen. Si la API se vuelve a desplegar desde ese repositorio sin las bases, todas las
+  herramientas de cálculo devolverán error, aunque `listar_temas` y `buscar_indicadores` funcionen.
+- Para probar contra la API local: `ENAHO_API_URL=http://127.0.0.1:8000`. Si la API local usa otra
+  versión de R, configura `RSCRIPT` en el backend (ver su README).
+- Rama `diseño-asistente`: creada en GitHub; al 07/12/2026 apunta al mismo commit que `main`.
 - En Render (plan gratuito) la primera consulta tras un período inactivo puede tardar cerca de un minuto.
