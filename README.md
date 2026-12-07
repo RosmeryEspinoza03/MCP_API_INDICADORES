@@ -34,12 +34,53 @@ El servidor **no calcula nada**: cada cifra sale de la API, igual que en el port
 
 El LLM nunca recibe el catálogo completo. Sigue tres pasos: `listar_temas` → `buscar_indicadores`
 → `detalle_indicador`, y luego hace el cálculo. Así, el costo en tokens no crece con el número
-de indicadores:
+de indicadores.
 
-| Indicadores | Antes (`explorar_catalogo`) | Ahora (temas + búsqueda + ficha) |
+#### Comparativa antes / después (tokens)
+
+Medido con la versión anterior (`explorar_catalogo`) y la actual del servidor, con los campos
+reales del catálogo (13 indicadores). Para 1 000 y 2 000 se usaron copias sintéticas de esos
+mismos campos. Estimación de ~4 caracteres por token sobre una API simulada: el tokenizador real
+puede variar entre 10 % y 20 %, pero las proporciones se mantienen.
+
+**1. Encontrar un indicador** (ubicar el ID y sus restricciones)
+
+| Indicadores | Antes: `explorar_catalogo` | Después: temas + búsqueda + ficha | Ahorro |
+|---|---|---|---|
+| 13 (hoy) | 3 862 | 219 | 94 % |
+| 1 000 | 268 576 (supera el contexto) | 399 | 99,85 % |
+| 2 000 | 537 910 (supera el contexto) | 404 | 99,92 % |
+
+Con 2 000 indicadores, el "después" se reparte así: `listar_temas` 80, `buscar_indicadores` 204
+y `detalle_indicador` 120. Si el modelo ya sabe qué busca, basta con la búsqueda (~200). Antes, el
+catálogo completo superaba la ventana de contexto habitual (200 000 tokens) y, una vez obtenido,
+se volvía a enviar en cada turno siguiente de la conversación.
+
+**2. Resultados de estimación** (JSON compacto, sin copia en `structuredContent`)
+
+| Consulta | Antes | Después | Ahorro |
+|---|---|---|---|
+| `estimar_indicador` nacional (1 fila) | 360 | 152 | 58 % |
+| `estimar_indicador` por departamento (25 filas) | 2 630 | 968 | 63 % |
+
+**3. Descripciones de las herramientas** (costo fijo que se envía en cada turno)
+
+| Indicadores | Antes | Después |
 |---|---|---|
-| 14 | ≈ 2 900 tokens | ≈ 140 tokens |
-| 2 000 | ≈ 387 000 tokens (no entra en el contexto) | ≈ 140 tokens |
+| 13 (lista fija de 14 IDs) | 1 760 | 1 919 |
+| 1 000 (si se mantenía la lista de IDs) | ≈ 18 700 | 1 919 |
+| 2 000 (si se mantenía la lista de IDs) | ≈ 35 600 | 1 919 |
+
+Hoy el "después" cuesta ~160 tokens más por turno, por las dos herramientas nuevas, pero ya no
+crece. Antes, la lista de IDs aparecía en las 4 herramientas de cálculo y se habría multiplicado.
+
+**4. Flujo típico** (encontrar el indicador y estimarlo a nivel nacional, sin descripciones)
+
+| Indicadores | Antes | Después |
+|---|---|---|
+| 13 | 4 222 | 371 |
+| 1 000 | ≈ 268 900 (no entra) | 551 |
+| 2 000 | ≈ 538 300 (no entra) | 556 |
 
 Detalles (`src/enaho_mcp/catalog.py`):
 
@@ -55,7 +96,8 @@ Detalles (`src/enaho_mcp/catalog.py`):
 - Si el LLM usa un ID inexistente, el servidor lo rechaza antes de llamar a la API y sugiere los
   más parecidos (`¿Quisiste decir: pobreza_total, pobreza_extrema?`).
 - Todas las salidas son JSON compacto o texto, sin sangría y sin duplicarse en
-  `structuredContent`; eso ahorra entre 25 % y 50 % adicional en cada resultado.
+  `structuredContent` (el SDK de MCP serializa los `dict` con `indent=2` y además los copia en
+  `structuredContent`). Eso ahorra cerca de 60 % en cada resultado de cálculo (ver tabla 2).
 
 Además:
 
