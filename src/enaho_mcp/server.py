@@ -10,11 +10,14 @@ indicadores. Las salidas son JSON o texto compactos, sin sangría.
 from __future__ import annotations
 
 import argparse
+import functools
+import os
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
 from .catalog import CatalogIndex, firma
@@ -56,6 +59,43 @@ Reglas:
 """
 
 
+# Campos del error de la API que se copian al bloque estructurado (valores válidos).
+CAMPOS_ERROR = ("levels_allowed", "valid_levels", "years_available", "cross_values")
+
+
+class FalloHerramienta(ToolError):
+    """Error esperado de una herramienta, con datos legibles por máquina.
+
+    El texto orienta al LLM; ``datos`` viaja en ``structuredContent`` para que un
+    cliente (p. ej. el backend del portal) reaccione sin interpretar el texto:
+    ``{"error": "level_not_allowed", "levels_allowed": [...]}``.
+    """
+
+    def __init__(self, mensaje: str, datos: dict[str, Any]):
+        super().__init__(mensaje)
+        self.datos = datos
+
+
+def con_errores(fn):
+    """Convierte FalloHerramienta en un CallToolResult con is_error y structuredContent."""
+    @functools.wraps(fn)
+    async def envoltura(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except FalloHerramienta as f:
+            return CallToolResult(content=[TextContent(type="text", text=str(f))],
+                                  structured_content=f.datos, is_error=True)
+    return envoltura
+
+
+def datos_error(e: EnahoAPIError) -> dict[str, Any]:
+    datos: dict[str, Any] = {"error": e.code}
+    if e.status:
+        datos["estado_http"] = e.status
+    datos.update({k: e.payload[k] for k in CAMPOS_ERROR if k in e.payload})
+    return datos
+
+
 def create_server(client: EnahoClient | None = None) -> MCPServer:
     api = client or EnahoClient()
     mcp = MCPServer(
@@ -71,7 +111,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         try:
             return await api.get(path, params)
         except EnahoAPIError as e:
-            raise ToolError(error_hint(e)) from e
+            raise FalloHerramienta(error_hint(e), datos_error(e)) from e
 
     estado: dict[str, Any] = {"firma": None, "indice": None}
 
@@ -93,8 +133,9 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         if len(idx) and indicador not in idx:
             sug = idx.sugerir(indicador)
             pista = f" ¿Quisiste decir: {', '.join(sug)}?" if sug else ""
-            raise ToolError(f"No existe el indicador '{indicador}'.{pista} "
-                            "Usa buscar_indicadores para encontrar el identificador.")
+            raise FalloHerramienta(f"No existe el indicador '{indicador}'.{pista} "
+                                   "Usa buscar_indicadores para encontrar el identificador.",
+                                   {"error": "unknown_indicator", "sugerencias": sug})
 
     async def anios_y_niveles() -> tuple[list[Any], list[Any]]:
         lv = await call("/levels", {})
@@ -102,6 +143,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         return yr.get("data", []) or [], lv.get("data", []) or []
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def listar_temas() -> str:
         """Punto de partida: temas del catálogo ENAHO con su número de indicadores, años con
         datos y niveles de inferencia. Respuesta corta; no lista indicadores."""
@@ -116,6 +158,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         return "\n".join(lineas)
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def buscar_indicadores(
         texto: Annotated[str, Field(
             description="Palabras clave en lenguaje natural, p. ej. 'desempleo', 'agua potable', "
@@ -151,6 +194,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         return "\n".join(lineas)
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def detalle_indicador(indicador: IndicadorArg) -> str:
         """Ficha de un indicador: definición, población de referencia, unidad, niveles
         permitidos, si admite cruce por pobreza o desglose por categorías, y fuente oficial."""
@@ -159,6 +203,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         return dump(idx.ficha(indicador))
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def estimar_indicador(indicador: IndicadorArg, nivel: NivelArg = "nacional",
                                 anio: AnioArg = None) -> str:
         """Calcula un indicador de la ENAHO para un año y nivel geográfico, con error estándar,
@@ -170,6 +215,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         return dump(format_result(data, indicador=indicador, nivel=nivel, anio=anio))
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def cruzar_por_pobreza(indicador: IndicadorArg, nivel: NivelArg = "nacional",
                                  anio: AnioArg = None) -> str:
         """Calcula un indicador desagregado por condición de pobreza (pobre extremo, pobre no
@@ -183,6 +229,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
                              cruce="condición de pobreza"))
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def serie_temporal(
         indicador: IndicadorArg,
         anios: Annotated[list[int], Field(min_length=1, max_length=20,
@@ -203,6 +250,7 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
                              cruce="condición de pobreza" if cruzar_por_pobreza else None))
 
     @mcp.tool(annotations=ro, structured_output=False)
+    @con_errores
     async def distribucion_categorias(
         indicador: IndicadorArg,
         nivel: NivelArg = "nacional",
@@ -217,8 +265,9 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
         indicadores con desglose_por_categorias = true. Puede restringirse a un subámbito y a
         una condición de pobreza."""
         if subambito and nivel == "nacional":
-            raise ToolError("Para usar subambito indica un nivel distinto de nacional "
-                            "(area, region_natural o departamento).")
+            raise FalloHerramienta("Para usar subambito indica un nivel distinto de nacional "
+                                   "(area, region_natural o departamento).",
+                                   {"error": "invalid_params", "campo": "subambito"})
         await validar(indicador)
         data = await call("/distribution", {"indicator": indicador, "level": nivel, "year": anio,
                                             "subgroup": subambito, "cross_value": condicion_pobreza})
@@ -250,15 +299,24 @@ def create_server(client: EnahoClient | None = None) -> MCPServer:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Servidor MCP para la API de indicadores ENAHO")
-    parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--transport", choices=["stdio", "streamable-http"],
+                        default=os.environ.get("ENAHO_MCP_TRANSPORT", "stdio"))
+    parser.add_argument("--host", default=os.environ.get("ENAHO_MCP_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ENAHO_MCP_PORT", 8765)))
     args = parser.parse_args()
     server = create_server()
     if args.transport == "stdio":
         server.run("stdio")
-    else:
-        server.run("streamable-http", host=args.host, port=args.port)
+        return
+    # Hosts aceptados en la cabecera Host (protección contra DNS rebinding). En
+    # 127.0.0.1 el SDK ya la activa solo; en Docker (0.0.0.0) se indican aquí,
+    # p. ej. ENAHO_MCP_ALLOWED_HOSTS="mcp:*,localhost:*".
+    hosts = [h.strip() for h in os.environ.get("ENAHO_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    seguridad = TransportSecuritySettings(allowed_hosts=hosts) if hosts else None
+    # Sin estado: cada petición es independiente (los datos no dependen de la sesión),
+    # así el servicio se puede reiniciar o replicar sin cortar a los clientes.
+    server.run("streamable-http", host=args.host, port=args.port, stateless_http=True,
+               transport_security=seguridad)
 
 
 if __name__ == "__main__":

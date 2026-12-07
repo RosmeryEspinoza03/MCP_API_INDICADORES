@@ -209,3 +209,39 @@ async def test_no_reintenta_errores_de_cliente():
     with pytest.raises(EnahoAPIError) as e:
         await c.get("/estimates", {"indicator": "xyz"})
     assert e.value.status == 404 and calls["n"] == 1
+
+
+# --- Errores estructurados (structuredContent) para clientes como el portal -------
+
+async def raw(server, name, args):
+    async with Client(server) as c:
+        return await c.call_tool(name, args)
+
+
+def _datos(r):
+    return getattr(r, "structured_content", None) or getattr(r, "structuredContent", None)
+
+
+@pytest.mark.parametrize("name,args,codigo,campo,valor", [
+    ("estimar_indicador", {"indicador": "pobreza_extrema", "nivel": "departamento"},
+     "level_not_allowed", "levels_allowed", ["nacional", "area", "region_natural"]),
+    ("estimar_indicador", {"indicador": "pobreza_total", "anio": 1990},
+     "year_unavailable", "years_available", [2021, 2022, 2023, 2024, 2025]),
+    ("estimar_indicador", {"indicador": "pobreza"},
+     "unknown_indicator", "sugerencias", None),
+    ("distribucion_categorias", {"indicador": "agua_red_publica", "subambito": "Urbano"},
+     "invalid_params", "campo", "subambito"),
+])
+async def test_error_estructurado(server, name, args, codigo, campo, valor):
+    r = await raw(server, name, args)
+    assert r.is_error
+    datos = _datos(r)
+    assert datos["error"] == codigo and campo in datos
+    if valor is not None:
+        assert datos[campo] == valor
+    assert r.content[0].text  # el texto para el LLM se mantiene
+
+
+async def test_exito_sin_structured_content(server):
+    r = await raw(server, "estimar_indicador", {"indicador": "pobreza_total", "anio": 2024})
+    assert not r.is_error and json.loads(r.content[0].text)["resultados"]

@@ -153,13 +153,37 @@ Reinicia Claude Desktop y prueba, por ejemplo:
 
 Para probar con la API corriendo en tu máquina, usa `ENAHO_API_URL=http://127.0.0.1:8000`.
 
-### Como servicio HTTP (opcional)
+### Como servicio HTTP (lo usa el asistente del portal)
 
 ```powershell
 enaho-mcp --transport streamable-http --host 127.0.0.1 --port 8765
 ```
 
-El endpoint MCP queda en `http://127.0.0.1:8765/mcp`.
+El endpoint MCP queda en `http://127.0.0.1:8765/mcp`. Es el modo que usa el **asistente del
+portal**: el backend ([INEI-Backend-main](https://github.com/RosmeryEspinoza03/INEI-Backend-main),
+`POST /asistente`) se conecta aquí como cliente MCP y le pasa las herramientas a un modelo abierto
+en Ollama. El servidor corre **sin estado** (`stateless_http`): cada petición es independiente, así
+que se puede reiniciar o replicar sin cortar a los clientes.
+
+Las mismas opciones se pueden dar por variables de entorno (útil en Docker): `ENAHO_MCP_TRANSPORT`,
+`ENAHO_MCP_HOST`, `ENAHO_MCP_PORT`. En `127.0.0.1` la protección contra *DNS rebinding* se activa
+sola; si lo expones en `0.0.0.0` (p. ej. en un contenedor), indica los hosts aceptados con
+`ENAHO_MCP_ALLOWED_HOSTS` (p. ej. `mcp:*,localhost:*`).
+
+### Errores estructurados
+
+Cuando una herramienta falla de forma esperada, el resultado trae `isError: true`, un texto que
+orienta al LLM y, además, un bloque `structuredContent` legible por máquina, para que un cliente
+reaccione sin interpretar el texto:
+
+```json
+{"error": "level_not_allowed", "estado_http": 422, "levels_allowed": ["nacional", "area", "region_natural"]}
+```
+
+Códigos: los de la API (`level_not_allowed`, `year_unavailable`, `invalid_level`,
+`indicator_not_crossable`, `timeout`…), más `unknown_indicator` (con `sugerencias`) e
+`invalid_params`. Con los valores válidos vienen `levels_allowed`, `valid_levels`,
+`years_available` o `cross_values`.
 
 Para inspeccionarlo visualmente: `npx @modelcontextprotocol/inspector .venv\Scripts\enaho-mcp.exe`.
 
@@ -172,6 +196,9 @@ Para inspeccionarlo visualmente: `npx @modelcontextprotocol/inspector .venv\Scri
 | `ENAHO_API_RETRIES` | `2` | Reintentos ante 502/503/504 o fallos de conexión |
 | `ENAHO_CACHE_TTL` | `3600` | Segundos que se conserva una respuesta en caché |
 | `ENAHO_CACHE_MAX` | `512` | Máximo de respuestas en caché |
+| `ENAHO_MCP_TRANSPORT` | `stdio` | `stdio` o `streamable-http` |
+| `ENAHO_MCP_HOST` / `ENAHO_MCP_PORT` | `127.0.0.1` / `8765` | Dirección del modo HTTP |
+| `ENAHO_MCP_ALLOWED_HOSTS` | (vacío) | Hosts aceptados en modo HTTP fuera de `127.0.0.1` |
 
 ## Estructura
 
